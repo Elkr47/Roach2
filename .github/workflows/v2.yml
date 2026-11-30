@@ -76,7 +76,7 @@ jobs:
               implementation("androidx.core:core-ktx:1.13.1")
           }
           EOF
-          cat > app/src/main/AndroidManifest.xml <<'EOF'
+                    cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
@@ -310,7 +310,7 @@ jobs:
               }
           }
           EOF
-          cat > app/src/main/java/com/example/roach/RoachService.kt <<'EOF'
+                    cat > app/src/main/java/com/example/roach/RoachService.kt <<'EOF'
           package com.example.roach
 
           import android.animation.Animator
@@ -470,4 +470,687 @@ jobs:
 
               private fun updateWeaponTag() {
                   val w = SfxEngine.Weapon.entries[weaponIndex]
-                  weaponTag.text = "Silah: ${w.tit
+                  weaponTag.text = "Silah: ${w.title} • Hasar: $damageTotal/$BOMB_THRESHOLD"
+              }
+                            private fun setupTouchAndHit() {
+                  var startX = 0
+                  var startY = 0
+                  var downX = 0f
+                  var downY = 0f
+                  var movedFar = false
+
+                  root.setOnTouchListener { _, e ->
+                      if (bombing) return@setOnTouchListener true
+                      when (e.actionMasked) {
+                          MotionEvent.ACTION_DOWN -> {
+                              movedFar = false
+                              handler.removeCallbacks(walkTask)
+                              walker?.cancel()
+                              startX = lp.x
+                              startY = lp.y
+                              downX = e.rawX
+                              downY = e.rawY
+                              true
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              val dx = e.rawX - downX
+                              val dy = e.rawY - downY
+                              if (abs(dx) > dp(10) || abs(dy) > dp(10)) {
+                                  movedFar = true
+                                  dragging = true
+                              }
+                              if (dragging) {
+                                  val dm = resources.displayMetrics
+                                  val maxX = (dm.widthPixels - dp(WINDOW_W_DP)).coerceAtLeast(0)
+                                  val h = if (root.height > 0) root.height else dp(260)
+                                  val maxY = (dm.heightPixels - h).coerceAtLeast(0)
+                                  lp.x = (startX + dx).toInt().coerceIn(0, maxX)
+                                  lp.y = (startY + dy).toInt().coerceIn(0, maxY)
+                                  updateLayout()
+                              }
+                              true
+                          }
+                          MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                              val wasDrag = dragging || movedFar
+                              dragging = false
+                              if (!wasDrag && e.actionMasked == MotionEvent.ACTION_UP) {
+                                  onHitByTap()
+                              } else {
+                                  handler.removeCallbacks(walkTask)
+                                  handler.postDelayed(walkTask, RESUME_MS)
+                              }
+                              true
+                          }
+                          else -> false
+                      }
+                  }
+              }
+
+              private fun onHitByTap() {
+                  if (!added || bombing) return
+                  val weapon = SfxEngine.Weapon.entries[weaponIndex]
+                  weaponIndex = (weaponIndex + 1) % SfxEngine.Weapon.entries.size
+
+                  damageTotal += weapon.damage
+                  updateWeaponTag()
+                  SfxEngine.playWeapon(weapon)
+
+                  val dir = if (roach.scaleX >= 0f) 1f else -1f
+                  roach.animate().cancel()
+                  roach.rotation = -22f * dir
+                  roach.scaleY = 0.82f
+                  roach.animate()
+                      .rotation(0f)
+                      .scaleY(1f)
+                      .setDuration(220L)
+                      .start()
+
+                  hitFlash.alpha = 0.85f
+                  hitFlash.animate().alpha(0f).setDuration(240L).start()
+
+                  val dm = resources.displayMetrics
+                  val maxX = (dm.widthPixels - dp(WINDOW_W_DP)).coerceAtLeast(0)
+                  lp.x = (lp.x + (dp(22) * -dir).toInt()).coerceIn(0, maxX)
+                  updateLayout()
+
+                  bubble.text = "${weapon.badge} (${weapon.title})"
+                  bubble.visibility = View.VISIBLE
+
+                  if (damageTotal >= BOMB_THRESHOLD) {
+                      triggerAirStrikeAndReset()
+                  } else {
+                      handler.removeCallbacks(walkTask)
+                      handler.postDelayed({
+                          if (!speaking && !bombing) {
+                              bubble.visibility = View.INVISIBLE
+                          }
+                          handler.postDelayed(walkTask, 700L)
+                      }, 650L)
+                  }
+              }
+
+              private fun triggerAirStrikeAndReset() {
+                  if (bombing) return
+                  bombing = true
+                  speaking = true
+                  walker?.cancel()
+                  handler.removeCallbacks(walkTask)
+
+                  roach.scaleX = 1f
+                  roach.rotation = 0f
+                  setAnim(talkDrawable)
+                  bubble.text = bombLine.text
+                  bubble.visibility = View.VISIBLE
+                  playLineAudio(bombLine.res)
+
+                  val dm = resources.displayMetrics
+                  planeBanner.text = "✈️ BOMBA GELİYOR!"
+                  planeBanner.visibility = View.VISIBLE
+                  planeBanner.translationX = -dm.widthPixels * 0.6f
+                  planeBanner.animate()
+                      .translationX(dm.widthPixels * 0.6f)
+                      .setDuration(1350L)
+                      .start()
+
+                  handler.postDelayed({
+                      SfxEngine.playPlaneAndBomb()
+                      planeBanner.text = "💣 BAAAM!"
+                      roach.animate()
+                          .rotation(75f)
+                          .scaleX(0.4f)
+                          .scaleY(0.4f)
+                          .alpha(0.35f)
+                          .setDuration(260L)
+                          .start()
+
+                      if (whiteoutAdded) {
+                          whiteoutOverlay.visibility = View.VISIBLE
+                          whiteoutOverlay.alpha = 0f
+                          whiteoutOverlay.animate()
+                              .alpha(1f)
+                              .setDuration(220L)
+                              .withEndAction {
+                                  damageTotal = 0
+                                  weaponIndex = 0
+                                  speaking = false
+                                  player?.release()
+                                  player = null
+                                  bubble.visibility = View.INVISIBLE
+                                  resetPosition(dm.widthPixels, dm.heightPixels)
+                                  updateWeaponTag()
+                                  updateLayout()
+                                  setAnim(talkDrawable)
+
+                                  handler.postDelayed({
+                                      whiteoutOverlay.animate()
+                                          .alpha(0f)
+                                          .setDuration(550L)
+                                          .withEndAction {
+                                              whiteoutOverlay.visibility = View.GONE
+                                              bombing = false
+                                              handler.postDelayed(walkTask, 900L)
+                                          }
+                                          .start()
+                                  }, 450L)
+                              }
+                              .start()
+                      } else {
+                          damageTotal = 0
+                          weaponIndex = 0
+                          speaking = false
+                          bubble.visibility = View.INVISIBLE
+                          resetPosition(dm.widthPixels, dm.heightPixels)
+                          updateWeaponTag()
+                          updateLayout()
+                          bombing = false
+                          handler.postDelayed(walkTask, 900L)
+                      }
+                  }, 1350L)
+              }
+
+              private fun playLineAudio(resId: Int) {
+                  player?.release()
+                  player = null
+                  val mp = try {
+                      MediaPlayer.create(this, resId)
+                  } catch (_: Exception) {
+                      null
+                  }
+                  if (mp != null) {
+                      player = mp
+                      mp.setOnCompletionListener {
+                          player?.release()
+                          player = null
+                          if (!bombing) {
+                              bubble.visibility = View.INVISIBLE
+                              speaking = false
+                              handler.removeCallbacks(walkTask)
+                              handler.postDelayed(walkTask, PAUSE_MS)
+                          }
+                      }
+                      mp.start()
+                  } else {
+                      handler.postDelayed({
+                          if (!bombing) {
+                              bubble.visibility = View.INVISIBLE
+                              speaking = false
+                              handler.removeCallbacks(walkTask)
+                              handler.postDelayed(walkTask, PAUSE_MS)
+                          }
+                      }, 2200L)
+                  }
+              }
+
+              private fun startWalk() {
+                  if (!added || dragging || speaking || bombing) return
+                  val dm = resources.displayMetrics
+                  val maxX = (dm.widthPixels - dp(WINDOW_W_DP)).coerceAtLeast(0)
+                  val from = lp.x
+                  val target = when {
+                      maxX == 0 -> 0
+                      from > maxX / 2 -> Random.nextInt(0, maxX / 3 + 1)
+                      else -> Random.nextInt(maxX * 2 / 3, maxX + 1)
+                  }
+                  val dist = abs(target - from)
+                  if (dist < dp(20)) {
+                      speak()
+                      return
+                  }
+                  roach.scaleX = if (target < from) 1f else -1f
+                  setAnim(runDrawable)
+
+                  val ms = (dist * 1000f / (SPEED_DP_S * dm.density)).toLong().coerceAtLeast(300L)
+                  walker?.cancel()
+                  walker = ValueAnimator.ofInt(from, target).apply {
+                      duration = ms
+                      interpolator = LinearInterpolator()
+                      addUpdateListener {
+                          lp.x = it.animatedValue as Int
+                          updateLayout()
+                      }
+                      addListener(object : AnimatorListenerAdapter() {
+                          private var cancelled = false
+                          override fun onAnimationCancel(animation: Animator) {
+                              cancelled = true
+                          }
+
+                          override fun onAnimationEnd(animation: Animator) {
+                              if (!cancelled && !bombing) speak()
+                          }
+                      })
+                      start()
+                  }
+              }
+
+              private fun speak() {
+                  if (!added || speaking || bombing) return
+                  speaking = true
+                  roach.scaleX = 1f
+                  setAnim(talkDrawable)
+
+                  val pool = lines.filter { it !== lastLine }
+                  val line = pool.random()
+                  lastLine = line
+                  bubble.text = line.text
+                  bubble.visibility = View.VISIBLE
+                  playLineAudio(line.res)
+              }
+
+              private fun loadAnim(res: Int): Drawable? = try {
+                  ImageDecoder.decodeDrawable(ImageDecoder.createSource(resources, res))
+              } catch (e: Exception) {
+                  e.printStackTrace()
+                  null
+              }
+
+              private fun setAnim(d: Drawable?) {
+                  if (d == null) return
+                  (roach.drawable as? AnimatedImageDrawable)?.stop()
+                  roach.setImageDrawable(d)
+                  (d as? AnimatedImageDrawable)?.let {
+                      it.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                      it.start()
+                  }
+              }
+
+              private fun updateLayout() {
+                  if (added && root.isAttachedToWindow) wm.updateViewLayout(root, lp)
+              }
+
+              private fun startAsForeground() {
+                  val channelId = "roach"
+                  val nm = getSystemService(NotificationManager::class.java)
+                  nm.createNotificationChannel(
+                      NotificationChannel(channelId, "Hamamböceği", NotificationManager.IMPORTANCE_MIN)
+                  )
+                  val pi = PendingIntent.getActivity(
+                      this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+                  )
+                  val n = Notification.Builder(this, channelId)
+                      .setContentTitle("Hamamböceği ekranda")
+                      .setContentText("Kapatmak için dokun")
+                      .setSmallIcon(android.R.drawable.ic_menu_compass)
+                      .setContentIntent(pi)
+                      .build()
+                  startForeground(1, n)
+              }
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              override fun onDestroy() {
+                  running = false
+                  bombing = false
+                  handler.removeCallbacksAndMessages(null)
+                  walker?.cancel()
+                  (roach.drawable as? AnimatedImageDrawable)?.stop()
+                  player?.release()
+                  player = null
+                  if (whiteoutAdded) {
+                      try {
+                          wm.removeView(whiteoutOverlay)
+                      } catch (_: Exception) {
+                      }
+                      whiteoutAdded = false
+                  }
+                  if (added) wm.removeView(root)
+                  added = false
+                  super.onDestroy()
+              }
+          }
+          EOF
+                    cat > app/src/main/res/layout/overlay_roach.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="210dp"
+              android:layout_height="wrap_content"
+              android:gravity="center_horizontal"
+              android:orientation="vertical">
+
+              <TextView
+                  android:id="@+id/planeBanner"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginBottom="4dp"
+                  android:background="#E53935"
+                  android:paddingLeft="10dp"
+                  android:paddingRight="10dp"
+                  android:paddingTop="3dp"
+                  android:paddingBottom="3dp"
+                  android:textColor="#FFFFFF"
+                  android:textSize="13sp"
+                  android:textStyle="bold"
+                  android:visibility="gone" />
+
+              <TextView
+                  android:id="@+id/weaponTag"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginBottom="2dp"
+                  android:background="#CC111111"
+                  android:paddingLeft="8dp"
+                  android:paddingRight="8dp"
+                  android:paddingTop="2dp"
+                  android:paddingBottom="2dp"
+                  android:textColor="#FFD54F"
+                  android:textSize="11sp"
+                  android:textStyle="bold" />
+
+              <TextView
+                  android:id="@+id/bubble"
+                  android:layout_width="wrap_content"
+                  android:layout_height="48dp"
+                  android:background="@drawable/bubble_bg"
+                  android:gravity="center"
+                  android:maxLines="2"
+                  android:maxWidth="200dp"
+                  android:paddingLeft="12dp"
+                  android:paddingRight="12dp"
+                  android:textColor="#000000"
+                  android:textSize="13sp"
+                  android:visibility="invisible" />
+
+              <FrameLayout
+                  android:layout_width="wrap_content"
+                  android:layout_height="130dp">
+
+                  <ImageView
+                      android:id="@+id/roach"
+                      android:layout_width="wrap_content"
+                      android:layout_height="130dp"
+                      android:adjustViewBounds="true"
+                      android:scaleType="fitCenter" />
+
+                  <View
+                      android:id="@+id/hitFlash"
+                      android:layout_width="match_parent"
+                      android:layout_height="match_parent"
+                      android:alpha="0"
+                      android:background="#88FF1744" />
+              </FrameLayout>
+          </LinearLayout>
+          EOF
+          cat > app/src/main/res/drawable/bubble_bg.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <solid android:color="#FFFFFF" />
+              <stroke android:width="2dp" android:color="#333333" />
+              <corners android:radius="14dp" />
+          </shape>
+          EOF
+          base64 -d > app/src/main/res/drawable/roach.png <<'EOF'
+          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
+          B/ZGAAAAAElFTkSuQmCC
+          EOF
+                    cat > make_clips.py <<'EOF'
+          import sys, glob, os, subprocess, shutil
+          import numpy as np
+          from PIL import Image
+          from scipy import ndimage
+
+          video, outdir = sys.argv[1], sys.argv[2]
+          os.makedirs(outdir, exist_ok=True)
+          tmp = 'frames_tmp'
+          shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp)
+          subprocess.run(['ffmpeg','-v','error','-y','-i',video,'-vf','fps=25,scale=540:-1',f'{tmp}/f_%03d.png'], check=True)
+          files = sorted(glob.glob(f'{tmp}/f_*.png'))
+          RGB = [np.array(Image.open(f).convert('RGB')) for f in files]
+          N = len(RGB)
+          print('kare:', N)
+
+          PERIOD = 17
+          lo, hi = int(5.5*25), int(8.2*25)
+          gray = [r.max(axis=2).astype(float)[::2, ::2] for r in RGB]
+          best, run_start = 1e9, lo
+          for s in range(lo, hi - PERIOD):
+              d = np.abs(gray[s] - gray[s+PERIOD]).mean()
+              if d < best: best, run_start = d, s
+          run_idx = list(range(run_start, run_start + PERIOD))
+          print('kosu baslangic', run_start, 'fark', round(best,2))
+
+          t0 = min(int(9.5*25), N-12)
+          talk_base = list(range(t0, min(N, t0+12)))
+          talk_idx = talk_base + talk_base[-2:0:-1]
+
+          def mask_of(a):
+              m = a.max(axis=2) > 7
+              m = ndimage.binary_opening(m, iterations=1)
+              m = ndimage.binary_closing(m, iterations=4)
+              m = ndimage.binary_fill_holes(m)
+              lab, n = ndimage.label(m)
+              if n:
+                  sizes = ndimage.sum(m, lab, range(1, n+1))
+                  keep = [i+1 for i, s in enumerate(sizes) if s >= 60]
+                  m = np.isin(lab, keep)
+              return m
+
+          masks = {}
+          for i in set(run_idx) | set(talk_idx):
+              masks[i] = mask_of(RGB[i])
+
+          def centroid_x(idx):
+              xs = []
+              for i in idx:
+                  ys_, xs_ = np.where(masks[i]); xs.append(xs_.mean())
+              return float(np.mean(xs))
+
+          shift_talk = int(round(centroid_x(run_idx) - centroid_x(talk_base)))
+          print('durus kaydirma', shift_talk)
+
+          def shifted(img, dx):
+              out = np.zeros_like(img)
+              if dx > 0: out[:, dx:] = img[:, :-dx]
+              elif dx < 0: out[:, :dx] = img[:, -dx:]
+              else: out = img.copy()
+              return out
+
+          def make_rgba(i, dx=0):
+              a = RGB[i]; m = masks[i]
+              if dx:
+                  a = shifted(a, dx); m = shifted(m.astype(np.uint8), dx).astype(bool)
+              inner = ndimage.binary_erosion(m, iterations=2)
+              edge = ndimage.gaussian_filter(ndimage.binary_erosion(m, iterations=1).astype(float), 0.8)
+              al = np.where(inner, 1.0, np.clip(edge, 0, 1))
+              return np.dstack([a, (al*255).astype('uint8')])
+
+          run_frames = [make_rgba(i) for i in run_idx]
+          talk_frames = [make_rgba(i, shift_talk) for i in talk_idx]
+
+          x0=y0=10**9; x1=y1=-1
+          for fr in run_frames + talk_frames:
+              ys, xs = np.where(fr[:, :, 3] > 40)
+              x0=min(x0,xs.min()); x1=max(x1,xs.max()); y0=min(y0,ys.min()); y1=max(y1,ys.max())
+          pad = 4
+          H, W = run_frames[0].shape[:2]
+          x0=max(0,x0-pad); y0=max(0,y0-pad); x1=min(W,x1+pad); y1=min(H,y1+pad)
+          OUT_H = 380
+          OUT_W = int((x1-x0) * OUT_H / (y1-y0))
+          print('kirpma', x0,y0,x1,y1,'cikti', OUT_W, OUT_H)
+
+          def save(frames, path):
+              ims = [Image.fromarray(f, 'RGBA').crop((x0,y0,x1,y1)).resize((OUT_W, OUT_H), Image.LANCZOS) for f in frames]
+              ims[0].save(path, save_all=True, append_images=ims[1:], duration=40, loop=0,
+                          quality=88, alpha_quality=100, method=4, lossless=False)
+              print(path, os.path.getsize(path)//1024, 'KB', len(ims), 'kare')
+
+          save(run_frames, os.path.join(outdir, 'roach_run.webp'))
+          save(talk_frames, os.path.join(outdir, 'roach_talk.webp'))
+          shutil.rmtree(tmp, ignore_errors=True)
+          EOF
+          VIDEO="$(ls ../*.mp4 | head -1)"
+          SES="$(ls ../*.mp3 | head -1)"
+          echo "Video: $VIDEO  Ses: $SES"
+          python3 make_clips.py "$VIDEO" app/src/main/res/raw
+          ffmpeg -v error -y -i "$SES" -ss 0 -t 1.12 -c:a libmp3lame -q:a 4 app/src/main/res/raw/line1.mp3
+          ffmpeg -v error -y -i "$SES" -ss 1.56 -t 2.60 -c:a libmp3lame -q:a 4 app/src/main/res/raw/line2.mp3
+          ffmpeg -v error -y -i "$SES" -ss 4.56 -c:a libmp3lame -q:a 4 app/src/main/res/raw/line3.mp3
+          ls -la app/src/main/res/raw
+      - name: APK derle
+        run: cd src && gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: roach-v2-apk
+          path: src/app/build/outputs/apk/debug/*.apk
+         
